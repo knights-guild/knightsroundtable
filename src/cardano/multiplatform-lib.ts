@@ -1,4 +1,4 @@
-import type { ProtocolParams, TransactionOutput } from '@cardano-graphql/client-ts/api'
+import type { ProtocolParams } from './query-api'
 import type { Address, BigNum, Bip32PrivateKey, Certificate, Ed25519KeyHash, NativeScript, RewardAddress, SingleInputBuilder, SingleOutputBuilderResult, Transaction, TransactionBuilder, TransactionHash, Value as CMLValue, Vkeywitness, PrivateKey, Bip32PublicKey, StakeCredential, SingleWithdrawalBuilder } from '@dcspark/cardano-multiplatform-lib-browser'
 import { useEffect, useState } from 'react'
 import { db } from '../db'
@@ -154,8 +154,8 @@ class Cardano {
     if (assets.size > 0) {
       const multiAsset = MultiAsset.new()
       assets.forEach((quantity, id, _) => {
-        const policyId = ScriptHash.from_bytes(Buffer.from(getPolicyId(id), 'hex'))
-        const assetName = AssetName.new(Buffer.from(getAssetName(id), 'hex'))
+        const policyId = ScriptHash.from_bytes(new Uint8Array(Buffer.from(getPolicyId(id), 'hex')))
+        const assetName = AssetName.new(new Uint8Array(Buffer.from(getAssetName(id), 'hex')))
         const value = BigNum.from_str(quantity.toString())
         multiAsset.set_asset(policyId, assetName, value)
       })
@@ -164,25 +164,14 @@ class Cardano {
     return cardanoValue
   }
 
-  public createTxInputBuilder(input: TransactionOutput): SingleInputBuilder {
+  public createTxInputBuilder(input: { txHash: string; index: number; address: string; value: Value }): SingleInputBuilder {
     const { AssetName, BigNum, MultiAsset, ScriptHash, SingleInputBuilder, TransactionHash, TransactionInput, } = this.lib
     const hash = TransactionHash.from_hex(input.txHash)
     const index = BigNum.from_str(input.index.toString())
     const txInput = TransactionInput.new(hash, index)
-    const value = this.lib.Value.new(BigNum.from_str(input.value))
-    if (input.tokens.length > 0) {
-      const multiAsset = MultiAsset.new()
-      input.tokens.forEach((token) => {
-        const assetId = token.asset.assetId
-        const policyId = ScriptHash.from_bytes(Buffer.from(getPolicyId(assetId), 'hex'))
-        const assetName = AssetName.new(Buffer.from(getAssetName(assetId), 'hex'))
-        const quantity = BigNum.from_str(token.quantity.toString())
-        multiAsset.set_asset(policyId, assetName, quantity)
-      })
-      value.set_multiasset(multiAsset)
-    }
-    const txOuput = this.lib.TransactionOutput.new(this.parseAddress(input.address), value)
-    return SingleInputBuilder.new(txInput, txOuput)
+    const cmlValue = this.buildCMLValue(input.value)
+    const txOutput = this.lib.TransactionOutput.new(this.parseAddress(input.address), cmlValue)
+    return SingleInputBuilder.new(txInput, txOutput)
   }
 
   public getMessageLabel(): BigNum {
@@ -243,7 +232,7 @@ class Cardano {
     if (!collateralPercent) throw new Error('collateralPercent is missing')
     if (!maxCollateralInputs) throw new Error('maxCollateralInputs is missing')
 
-    const toBigNum = (value: number) => BigNum.from_str(value.toString())
+    const toBigNum = (value: number | bigint) => BigNum.from_str(value.toString())
     const priceMemFraction: Fraction = new Fraction(priceMem)
     const priceStepFraction: Fraction = new Fraction(priceStep)
     const exUnitPrices = ExUnitPrices.new(
@@ -256,7 +245,7 @@ class Cardano {
       .key_deposit(toBigNum(keyDeposit))
       .coins_per_utxo_byte(toBigNum(coinsPerUtxoByte))
       .max_tx_size(maxTxSize)
-      .max_value_size(parseFloat(maxValSize))
+      .max_value_size(maxValSize)
       .ex_unit_prices(exUnitPrices)
       .collateral_percentage(collateralPercent)
       .max_collateral_inputs(maxCollateralInputs)
@@ -389,14 +378,14 @@ class Cardano {
   }
 
   public async getRootKey(wallet: PersonalWallet, password: string): Promise<Bip32PrivateKey> {
-    return decryptWithPassword(wallet.rootKey, password, wallet.id)
+    return decryptWithPassword(wallet.rootKey.buffer as ArrayBuffer, password, wallet.id)
       .then((plaintext) => this.lib.Bip32PrivateKey.from_bytes(new Uint8Array(plaintext)))
   }
 
   public async signWithPersonalWallet(requiredKeyHashHexes: string[], txHash: Uint8Array, wallet: PersonalWallet, password: string): Promise<Vkeywitness[]> {
     const rootKey = await this.getRootKey(wallet, password)
     const collection: Vkeywitness[] = []
-    const requiredKeyHashes: Uint8Array[] = requiredKeyHashHexes.map((hex) => Buffer.from(hex, 'hex'))
+    const requiredKeyHashes: Uint8Array[] = requiredKeyHashHexes.map((hex) => new Uint8Array(Buffer.from(hex, 'hex')))
 
     const keyHashIndices = await db.keyHashIndices.where('hash').anyOf(requiredKeyHashes).and(({ walletId }) => walletId === wallet.id).toArray()
 

@@ -21,8 +21,6 @@ type Config = {
 
 const isMainnet = (config: Config) => config.network === 'mainnet'
 
-const defaultGraphQLMainnet = 'https://d.graphql-api.mainnet.dandelion.link'
-const defaultGraphQLTestnet = 'https://graphql.preview.lidonation.com/graphql'
 const defaultSubmitURIMainnet = [
   'https://adao.panl.org',
   'https://submit-api.apexpool.info/api/submit/tx'
@@ -64,8 +62,6 @@ const config = createConfig()
 
 const ConfigContext = createContext<[Config, (x: Config) => void]>([defaultConfig, (_) => {}])
 
-const defaultGraphQLURI = process.env.NEXT_PUBLIC_GRAPHQL ?? (parseNetwork(process.env.NEXT_PUBLIC_NETWORK ?? 'mainnet') === 'mainnet' ? defaultGraphQLMainnet : defaultGraphQLTestnet)
-
 const donationAddress = (network: Network): string => {
   switch(network) {
     case 'mainnet':
@@ -76,4 +72,4 @@ const donationAddress = (network: Network): string => {
 }
 
 export type { Config, Network }
-export { ConfigContext, config, defaultGraphQLURI, donationAddress, isMainnet }
+export { ConfigContext, config, donationAddress, isMainnet }

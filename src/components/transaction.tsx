@@ -1,8 +1,8 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { MouseEventHandler, FC, ReactNode, ChangeEventHandler } from 'react'
 import { AssetAmount, ADAAmount, LabeledCurrencyInput, getADASymbol, ADAInput } from './currency'
-import { collectTransactionOutputs, decodeASCII, getAssetName, getBalanceByUTxOs, getPolicyId, useTransactionSummaryQuery, useStakePoolsQuery } from '../cardano/query-api'
-import type { Value, RecipientRegistry } from '../cardano/query-api'
+import { collectTransactionOutputs, decodeASCII, getAssetName, getBalanceByUTxOs, getPolicyId, OgmiosKupoContext, kupoQueryUtxosMulti, queryStakePools } from '../cardano/query-api'
+import type { Value, RecipientRegistry, StakePool as OgmiosStakePool } from '../cardano/query-api'
 import { getResult, isAddressNetworkCorrect, newRecipient, toAddressString, toHex, toIter, useCardanoMultiplatformLib, verifySignature } from '../cardano/multiplatform-lib'
 import type { Cardano, Recipient } from '../cardano/multiplatform-lib'
 import type { Certificate, Transaction, TransactionHash, TransactionInput, Vkeywitness, SingleInputBuilder, InputBuilderResult, SingleCertificateBuilder, CertificateBuilderResult, TransactionWitnessSet, TransactionOutputs, SingleWithdrawalBuilder, WithdrawalBuilderResult } from '@dcspark/cardano-multiplatform-lib-browser'
@@ -18,7 +18,9 @@ import { getTransactionPath } from '../route'
 import { Loading, SpinnerIcon } from './status'
 import { NativeScriptViewer, SignatureViewer, TimelockExpiryViewer, TimelockStartViewer } from './native-script'
 import type { VerifyingData } from './native-script'
-import type { StakePool, TransactionOutput, ProtocolParams } from '@cardano-graphql/client-ts/api'
+import type { ProtocolParams } from '../cardano/query-api'
+type StakePool = OgmiosStakePool
+type TransactionOutput = { address: string; txHash: string; index: number; value: Value }
 import init, { select } from 'cardano-utxo-wasm'
 import type { Output } from 'cardano-utxo-wasm'
 import { EditTimelockExpiry, EditTimelockStart, SlotInput } from './wallet'
@@ -361,7 +363,7 @@ const CIP30SignTxButton: FC<{
 const submitTx = (URL: string, body: Uint8Array) => fetch(URL, {
   method: 'POST',
   headers: { 'Content-Type': 'application/cbor' },
-  body
+  body: body as BodyInit
 }).then(async (response) => {
   if (!response.ok) {
     await response.text().then((message: string): Error => {
@@ -666,7 +668,7 @@ const TransactionViewer: FC<{
   const txMessage = useMemo(() => cardano.getTxMessage(transaction), [cardano, transaction])
   const addSignatures = useCallback((witnessSetHex: string) => {
     const result = getResult(() => {
-      const bytes = Buffer.from(witnessSetHex, 'hex')
+      const bytes = new Uint8Array(Buffer.from(witnessSetHex, 'hex'))
       return cardano.lib.TransactionWitnessSet.from_bytes(bytes)
     })
 
@@ -676,8 +678,36 @@ const TransactionViewer: FC<{
   }, [signatureMap, cardano, txHash])
   const fee = useMemo(() => BigInt(txBody.fee().to_str()), [txBody])
   const txInputs = useMemo(() => Array.from(toIter(txBody.inputs())), [txBody])
-  const { data } = useTransactionSummaryQuery({ variables: { hashes: txInputs.map((input) => input.transaction_id().to_hex()) } })
-  const txInputsRegistry = useMemo(() => data && collectTransactionOutputs(data.transactions), [data])
+  const [{ kupoUrl }] = useContext(OgmiosKupoContext)
+  const [txInputsRegistry, setTxInputsRegistry] = useState<RecipientRegistry | undefined>(undefined)
+  useEffect(() => {
+    if (!kupoUrl || txInputs.length === 0) return
+    const hashes = txInputs.map((input) => input.transaction_id().to_hex())
+    // Fetch UTxOs from Kupo for each unique tx hash and build the registry
+    const uniqueAddresses: string[] = [] // Kupo matches by pattern; use wildcard + filter
+    Promise.all(
+      hashes.map((hash) =>
+        fetch(`${kupoUrl}/matches/*?transaction_id=${hash}&spent`)
+          .then((r) => r.json())
+          .catch(() => [])
+      )
+    ).then((results) => {
+      const utxos = results.flat()
+      setTxInputsRegistry(collectTransactionOutputs(
+        utxos
+          .filter((m: { value?: { coins: number } }) => m?.value != null)
+          .map((m: { transaction_id: string; output_index: number; address: string; value: { coins: number; assets: Record<string, number> } }) => ({
+          txHash: m.transaction_id,
+          index: m.output_index,
+          address: m.address,
+          value: {
+            lovelace: BigInt(m.value.coins),
+            assets: new Map(Object.entries(m.value.assets ?? {}).map(([k, v]) => [k.replace('.', ''), BigInt(v)])),
+          },
+        }))
+      ))
+    })
+  }, [kupoUrl, txInputs.map((i) => i.transaction_id().to_hex()).join(',')])
   const txRequiredSigners = useMemo(() => txBody.required_signers(), [txBody])
   useEffect(() => {
     const keyHashes = new Set<string>()
@@ -1135,13 +1165,12 @@ const NewTransaction: FC<{
       const inputs: Output[] = utxos.map((txOutput) => {
         return {
           data: txOutput,
-          lovelace: BigInt(txOutput.value),
-          assets: txOutput.tokens.map((token) => {
-            const assetId = token.asset.assetId
+          lovelace: txOutput.value.lovelace,
+          assets: Array.from(txOutput.value.assets).map(([assetId, quantity]) => {
             return {
               policyId: getPolicyId(assetId),
               assetName: getAssetName(assetId),
-              quantity: BigInt(token.quantity)
+              quantity
             }
           })
         }
@@ -1455,14 +1484,16 @@ const StakePoolPicker: FC<{
   const [id, setId] = useState('')
   const [page, setPage] = useState(1)
   const isIdBlank = id.trim().length === 0
-  const { data } = useStakePoolsQuery({
-    variables: {
-      id: isIdBlank ? undefined : id,
-      limit,
-      offset: (page - 1) * limit
-    }
-  })
-  const stakePools = data?.stakePools
+  const [{ ogmiosUrl }] = useContext(OgmiosKupoContext)
+  const [allPools, setAllPools] = useState<StakePool[]>([])
+  useEffect(() => {
+    if (!ogmiosUrl) return
+    queryStakePools(ogmiosUrl).then(setAllPools).catch(console.error)
+  }, [ogmiosUrl])
+  const stakePools = useMemo(() => {
+    const filtered = isIdBlank ? allPools : allPools.filter((p) => p.id.includes(id))
+    return filtered.slice((page - 1) * limit, page * limit)
+  }, [allPools, id, page, isIdBlank])
 
   return (
     <div className={className}>
@@ -1480,7 +1511,7 @@ const StakePoolPicker: FC<{
       {stakePools && <ul className='grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2'>
         {stakePools.map((stakePool) => <li key={stakePool.id}><StakePoolInfo stakePool={stakePool} delegate={delegate} /></li>)}
       </ul>}
-      {isIdBlank && data && <nav className='flex items-center justify-between'>
+      {isIdBlank && allPools.length > limit && <nav className='flex items-center justify-between'>
         <button
           className='px-2 py-1 border rounded text-sky-700 disabled:text-gray-100'
           onClick={() => setPage(page - 1)}

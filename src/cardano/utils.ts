@@ -71,7 +71,7 @@ const getIvFromNumber = (num: number): ArrayBuffer => {
   return array.buffer
 }
 
-const encryptWithPassword = async (plaintext: ArrayBuffer, password: string, id: number): Promise<ArrayBuffer> => {
+const encryptWithPassword = async (plaintext: ArrayBuffer | ArrayBufferView, password: string, id: number): Promise<ArrayBuffer> => {
   const iv = getIvFromNumber(id)
   const salt = await SHA256Digest(iv)
   return deriveKeyFromPassword(password, salt)
@@ -84,7 +84,7 @@ const encryptWithPassword = async (plaintext: ArrayBuffer, password: string, id:
     })
 }
 
-const decryptWithPassword = async (ciphertext: ArrayBuffer, password: string, id: number): Promise<ArrayBuffer> => {
+const decryptWithPassword = async (ciphertext: ArrayBuffer | ArrayBufferView, password: string, id: number): Promise<ArrayBuffer> => {
   const iv = getIvFromNumber(id)
   const salt = await SHA256Digest(iv)
   return deriveKeyFromPassword(password, salt)

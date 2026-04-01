@@ -10,7 +10,7 @@ import { db } from '../db'
 import type { MultisigWallet, PersonalWallet, Policy } from '../db'
 import { useRouter } from 'next/router'
 import Image from 'next/image'
-import { getBalanceByPaymentAddresses, GraphQLURIContext, sumValues, usePaymentAddressesQuery } from '../cardano/query-api'
+import { OgmiosKupoContext, kupoQueryUtxosMulti, getBalanceByUTxOs, sumValues } from '../cardano/query-api'
 import type { Value } from '../cardano/query-api'
 import { ADAAmount } from './currency'
 import { ChainProgress } from './time'
@@ -255,24 +255,33 @@ const WalletList: FC = () => {
     })
     return Array.from(result)
   }, [multisigWallets, personalWallets, config, cardano])
-  const { data } = usePaymentAddressesQuery({
-    variables: { addresses },
-    fetchPolicy: 'cache-first',
-    pollInterval: 20000,
-    skip: addresses.length === 0
-  })
-  const balances: Map<string, Value> | undefined = useMemo(() => {
-    if (!data) return
-
-    const balanceMap = new Map<string, Value>()
-    data.paymentAddresses.forEach((paymentAddress) => {
-      const address = paymentAddress.address
-      const balance = getBalanceByPaymentAddresses([paymentAddress])
-      balanceMap.set(address, balance)
-    })
-
-    return balanceMap
-  }, [data])
+  const [{ kupoUrl }] = useContext(OgmiosKupoContext)
+  const [balances, setBalances] = useState<Map<string, Value> | undefined>(undefined)
+  useEffect(() => {
+    if (!kupoUrl || addresses.length === 0) return
+    let cancelled = false
+    Promise.all(
+      addresses.map(async (address) => {
+        const utxos = await kupoQueryUtxosMulti(kupoUrl, [address])
+        return { address, balance: getBalanceByUTxOs(utxos) }
+      })
+    ).then((entries) => {
+      if (cancelled) return
+      setBalances(new Map(entries.map(({ address, balance }) => [address, balance])))
+    }).catch(console.error)
+    const interval = setInterval(() => {
+      if (cancelled) return
+      Promise.all(
+        addresses.map(async (address) => {
+          const utxos = await kupoQueryUtxosMulti(kupoUrl, [address])
+          return { address, balance: getBalanceByUTxOs(utxos) }
+        })
+      ).then((entries) => {
+        if (!cancelled) setBalances(new Map(entries.map(({ address, balance }) => [address, balance])))
+      }).catch(console.error)
+    }, 20000)
+    return () => { cancelled = true; clearInterval(interval) }
+  }, [kupoUrl, addresses.join(',')])
 
   return (
     <aside className='flex flex-col w-60 bg-sky-800 items-center text-white overflow-y-auto'>
@@ -479,7 +488,7 @@ const ConfigModalButton: FC<{
   const openModal = useCallback(() => setModal(true), [])
   const switchAutoSync = useCallback(() => setConfig({ ...config , autoSync: !config.autoSync }), [config, setConfig])
   const [subTab, setSubTab] = useState<'basic' | 'data' | 'sync'>('basic')
-  const [graphQLURI, setGraphQLURI] = useContext(GraphQLURIContext)
+  const [ogmiosKupo, setOgmiosKupo] = useContext(OgmiosKupoContext)
 
   return (
     <>
@@ -500,8 +509,12 @@ const ConfigModalButton: FC<{
               <div>{config.network}</div>
             </div>
             <div>
-              <strong>GraphQL</strong>
-              <div><InlineEditInput value={graphQLURI} setValue={setGraphQLURI} rows={3} /></div>
+              <strong>Ogmios URL</strong>
+              <div><InlineEditInput value={ogmiosKupo.ogmiosUrl} setValue={(v) => setOgmiosKupo({ ...ogmiosKupo, ogmiosUrl: v })} rows={1} /></div>
+            </div>
+            <div>
+              <strong>Kupo URL</strong>
+              <div><InlineEditInput value={ogmiosKupo.kupoUrl} setValue={(v) => setOgmiosKupo({ ...ogmiosKupo, kupoUrl: v })} rows={1} /></div>
             </div>
             {config.submitAPI && <div>
               <strong>Submit API</strong>

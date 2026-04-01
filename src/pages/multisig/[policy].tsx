@@ -5,12 +5,13 @@ import type { Cardano } from '../../cardano/multiplatform-lib'
 import { Loading, PartialLoading } from '../../components/status'
 import { db } from '../../db'
 import type { Policy, MultisigWalletParams } from '../../db'
-import { useCallback, useContext, useMemo, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { FC } from 'react'
 import { ConfigContext, isMainnet } from '../../cardano/config'
 import { Hero, Layout, Panel, Modal } from '../../components/layout'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { useUTxOSummaryQuery, isRegisteredOnChain, getAvailableReward } from '../../cardano/query-api'
+import { OgmiosKupoContext, queryUtxos, queryProtocolParams, queryStakeAccountInfo } from '../../cardano/query-api'
+import type { UTxO, ProtocolParams, StakePool } from '../../cardano/query-api'
 import { ArrowDownTrayIcon, InformationCircleIcon } from '@heroicons/react/24/solid'
 import { EditMultisigWallet, RemoveWallet, Summary } from '../../components/wallet'
 import { NewTransaction } from '../../components/transaction'
@@ -40,25 +41,32 @@ const Spend: FC<{
     if (typeof policy === 'string') return builder.payment_key()
     return builder.native_script(cardano.getStakingNativeScriptFromPolicy(policy), cardano.lib.NativeScriptWitnessInfo.assume_signature_count())
   }, [cardano, policy])
-  const { loading, error, data } = useUTxOSummaryQuery({
-    variables: { addresses: [address], rewardAddress },
-    fetchPolicy: 'network-only'
-  })
+  const [{ ogmiosUrl, kupoUrl }] = useContext(OgmiosKupoContext)
+  const [utxos, setUtxos] = useState<UTxO[] | undefined>(undefined)
+  const [protocolParameters, setProtocolParameters] = useState<ProtocolParams | undefined>(undefined)
+  const [isRegistered, setIsRegistered] = useState(false)
+  const [currentStakePool, setCurrentStakePool] = useState<StakePool | undefined>(undefined)
+  const [availableReward, setAvailableReward] = useState<bigint>(BigInt(0))
+  const [loading, setLoading] = useState(true)
 
-  if (error) {
-    console.error(error)
-    return null
-  }
-  if (loading || !data) return (
-    <PartialLoading />
-  )
+  useEffect(() => {
+    if (!ogmiosUrl || !kupoUrl) return
+    setLoading(true)
+    Promise.all([
+      queryUtxos(ogmiosUrl, [address]),
+      queryProtocolParams(ogmiosUrl),
+      queryStakeAccountInfo(ogmiosUrl, rewardAddress),
+    ]).then(([fetchedUtxos, params, stakeInfo]) => {
+      setUtxos(fetchedUtxos)
+      setProtocolParameters(params)
+      setIsRegistered(stakeInfo.registered)
+      setCurrentStakePool(stakeInfo.delegatedPool)
+      setAvailableReward(stakeInfo.rewards)
+      setLoading(false)
+    }).catch((e) => { console.error(e); setLoading(false) })
+  }, [ogmiosUrl, kupoUrl, address, rewardAddress])
 
-  const protocolParameters = data.cardano.currentEpoch.protocolParams
-  if (!protocolParameters) throw new Error('No protocol parameter')
-  const { stakeRegistrations_aggregate, stakeDeregistrations_aggregate, delegations } = data
-  const isRegistered = isRegisteredOnChain(stakeRegistrations_aggregate, stakeDeregistrations_aggregate)
-  const currentStakePool = isRegistered ? delegations[0]?.stakePool : undefined
-  const availableReward = getAvailableReward(data.rewards_aggregate, data.withdrawals_aggregate)
+  if (loading || !utxos || !protocolParameters) return <PartialLoading />
 
   return (
     <NewTransaction
@@ -71,7 +79,7 @@ const Spend: FC<{
       rewardAddress={rewardAddress}
       availableReward={availableReward}
       protocolParameters={protocolParameters}
-      utxos={data.utxos}
+      utxos={utxos}
       defaultChangeAddress={address} />
   )
 }

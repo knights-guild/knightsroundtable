@@ -13,11 +13,10 @@ import { db } from '../db'
 import type { MultisigWalletParams, Policy, PersonalWallet } from '../db'
 import { getMultisigWalletPath } from '../route'
 import { ExpiryBadge, SignatureBadge, StartBadge, TimelockExpiryViewer, TimelockStartViewer } from './native-script'
-import { getAssetName, getAvailableReward, getBalanceByPaymentAddresses, getCurrentDelegation, getPolicyId, useSummaryQuery } from '../cardano/query-api'
-import type { Value } from '../cardano/query-api'
+import { getAssetName, getBalanceByUTxOs, getPolicyId, OgmiosKupoContext, queryStakeAccountInfo, kupoQueryUtxosMulti } from '../cardano/query-api'
+import type { Value, StakePool } from '../cardano/query-api'
 import { ADAAmount, AssetAmount } from './currency'
 import { StakePoolInfo } from './transaction'
-import type { Delegation } from '@cardano-graphql/client-ts/api'
 import { PartialLoading } from './status'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { AddressableContent } from './address'
@@ -608,20 +607,25 @@ const Summary: FC<{
   rewardAddress: string
   children?: ReactNode
 }> = ({ addresses, rewardAddress, children }) => {
-  const { data } = useSummaryQuery({
-    variables: { addresses, rewardAddress },
-    fetchPolicy: 'network-only'
-  })
+  const [{ ogmiosUrl, kupoUrl }] = useContext(OgmiosKupoContext)
+  const [result, setResult] = useState<{ balance: Value, reward: bigint, delegation?: StakePool } | undefined>(undefined)
 
-  const result: { balance: Value, reward: bigint, delegation?: Delegation } | undefined = useMemo(() => {
-    if (!data) return
-    const { paymentAddresses, rewards_aggregate, withdrawals_aggregate, stakeRegistrations_aggregate, stakeDeregistrations_aggregate, delegations } = data
-    return {
-      balance: getBalanceByPaymentAddresses(paymentAddresses),
-      reward: getAvailableReward(rewards_aggregate, withdrawals_aggregate),
-      delegation: getCurrentDelegation(stakeRegistrations_aggregate, stakeDeregistrations_aggregate, delegations)
-    }
-  }, [data])
+  useEffect(() => {
+    if (!kupoUrl || !ogmiosUrl) return
+    let cancelled = false
+    Promise.all([
+      kupoQueryUtxosMulti(kupoUrl, addresses),
+      queryStakeAccountInfo(ogmiosUrl, rewardAddress),
+    ]).then(([utxos, stakeInfo]) => {
+      if (cancelled) return
+      setResult({
+        balance: getBalanceByUTxOs(utxos),
+        reward: stakeInfo.rewards,
+        delegation: stakeInfo.delegatedPool,
+      })
+    }).catch(console.error)
+    return () => { cancelled = true }
+  }, [ogmiosUrl, kupoUrl, addresses.join(','), rewardAddress])
 
   if (!result) return (
     <PartialLoading />
@@ -644,7 +648,7 @@ const Summary: FC<{
           <div className='space-y-1'>
             <h2 className='font-semibold'>Delegation</h2>
             <AddressableContent content={rewardAddress} scanType='stakekey' />
-            {delegation && <StakePoolInfo stakePool={delegation.stakePool} />}
+            {delegation && <StakePoolInfo stakePool={delegation} />}
             {!delegation && <div>N/A</div>}
           </div>
         </div>
