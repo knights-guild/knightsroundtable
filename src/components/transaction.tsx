@@ -12,7 +12,6 @@ import { ConfigContext, donationAddress, isMainnet } from '../cardano/config'
 import { CopyButton, Hero, Panel, ShareCurrentURLButton, Modal, TextareaModalBox } from './layout'
 import { PasswordBox } from './password'
 import { NotificationContext } from './notification'
-import Image from 'next/image'
 import Gun from 'gun'
 import { getTransactionPath } from '../route'
 import { Loading, SpinnerIcon } from './status'
@@ -140,56 +139,46 @@ const TransactionInputViewer: FC<{
   )
 }
 
-type WalletAPI = {
-  signTx(tx: string, partialSign: boolean): Promise<string>
-  submitTx(tx: string): Promise<string>
-  getNetworkId(): Promise<number>
-}
-
+// Wallet extensions come from Weld (same library and version as the Tower).
+// Only the standalone helpers are used, not Weld's store, so nothing polls
+// balances or UTxOs in the background.
 type CIP30Wallet = {
-  enable(): Promise<WalletAPI>
-  name: string
+  key: string
+  displayName: string
   icon: string
-  apiVersion: string
 }
 
-const getWalletIconURL = (wallet: CIP30Wallet): string => {
-  switch (wallet.name) {
-    case 'Typhon Wallet': return '/typhon.svg'
-    default: return wallet.icon
-  }
-}
+// Wallet icons come from the extension itself (usually a data: URI) or Weld's
+// list. Only data: and https: sources are rendered.
+const isSafeIconURL = (url: string): boolean => /^(data:image\/|https:\/\/)/i.test(url)
 
 const CIP30WalletIcon: FC<{
-  height?: number
-  width?: number
   className?: string
   wallet: CIP30Wallet
-}> = ({ height, width, wallet, className }) => {
-  const iconURL = useMemo(() => getWalletIconURL(wallet), [wallet])
-
-  return (
-    <Image
-      height={height || 25}
-      width={width || 25}
-      className={className}
-      alt={wallet.name}
-      src={iconURL}
-    />
-  )
+}> = ({ wallet, className }) => {
+  if (!isSafeIconURL(wallet.icon)) return <WalletIcon className={className} />
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img className={className} alt={wallet.displayName} src={wallet.icon} />
 }
 
-type CIP30WalletName = 'eternl' | 'nami' | 'gero' | 'flint' | 'typhon'
-
-const getCIP30Wallet = (name: CIP30WalletName): CIP30Wallet | undefined => {
-  const cardano = (window as any).cardano
-  switch (name) {
-    case 'eternl': return cardano?.eternl
-    case 'nami': return cardano?.nami
-    case 'gero': return cardano?.gerowallet
-    case 'flint': return cardano?.flint
-    case 'typhon': return cardano?.typhoncip30
-  }
+const useCIP30Wallets = (): CIP30Wallet[] | undefined => {
+  const [wallets, setWallets] = useState<CIP30Wallet[] | undefined>()
+  useEffect(() => {
+    let cancelled = false
+    // Loaded on demand so Weld only ever runs in the browser.
+    import('@ada-anvil/weld')
+      .then(({ getInstalledExtensions }) => getInstalledExtensions())
+      .then(({ allArr }) => {
+        if (cancelled) return
+        setWallets(allArr.map(({ info }) => ({ key: info.key, displayName: info.displayName, icon: info.icon })))
+      })
+      .catch((error) => {
+        console.error(error)
+        if (!cancelled) setWallets([])
+      })
+    return () => { cancelled = true }
+  }, [])
+  return wallets
 }
 
 type TxSignError = {
@@ -197,7 +186,6 @@ type TxSignError = {
   info: string
 }
 
-const CIP30Names: CIP30WalletName[] = ['nami', 'gero', 'eternl', 'flint', 'typhon']
 const SignTxButtonClassName = 'flex w-full items-center justify-between py-2 px-4 text-sky-700 disabled:bg-gray-100 disabled:text-gray-500 hover:bg-sky-100'
 const SignTxButton: FC<{
   className?: string
@@ -235,20 +223,13 @@ const SignTxButton: FC<{
       .finally(() => closeModal())
   }, [cardano, closeModal, onSuccess, requiredKeyHashHexes, signingWallet, txHash, notify])
   const isDisabled: boolean = useMemo(() => !signingWallet || !cardano || !txHash, [signingWallet, cardano, txHash])
-  const [CIP30Wallets, setCIP30Wallets] = useState(new Map<CIP30WalletName, CIP30Wallet>())
-  useEffect(() => {
-    setCIP30Wallets(CIP30Names.reduce((result, name) => {
-      const wallet = getCIP30Wallet(name)
-      if (wallet) result.set(name, wallet)
-      return result
-    }, new Map()))
-  }, [])
+  const CIP30Wallets = useCIP30Wallets()
   const importSignature = useCallback((signature: string) => {
     onSuccess(signature)
     closeModal()
   }, [closeModal, onSuccess])
   useEffect(() => {
-    if (personalWallets?.length === 0 && CIP30Wallets.size === 0 && modal) {
+    if (personalWallets?.length === 0 && CIP30Wallets?.length === 0 && modal) {
       setSigningWallet('import')
     }
   }, [personalWallets, CIP30Wallets, modal])
@@ -273,16 +254,16 @@ const SignTxButton: FC<{
               <ArrowUpTrayIcon className='w-6' />
               <span>Import</span>
             </button>
-            {Array.from(CIP30Wallets, ([name, wallet]) => <CIP30SignTxButton
-              key={name}
+            {CIP30Wallets?.map((wallet) => <CIP30SignTxButton
+              key={wallet.key}
               transaction={transaction}
               partialSign={true}
               sign={onSuccess}
               onFinish={closeModal}
               wallet={wallet}
               className={SignTxButtonClassName}>
-              <CIP30WalletIcon wallet={wallet} className='w-4' />
-              <span>{name.charAt(0).toUpperCase() + name.slice(1)}</span>
+              <CIP30WalletIcon wallet={wallet} className='w-6 h-6' />
+              <span>{wallet.displayName}</span>
             </CIP30SignTxButton>)}
             <button onClick={closeModal} className='w-full text-center text-sky-700 p-2 hover:bg-sky-100'>Cancel</button>
           </nav>
@@ -327,15 +308,15 @@ const CIP30SignTxButton: FC<{
   const { notify } = useContext(NotificationContext)
 
   const onClick: MouseEventHandler<HTMLButtonElement> = useCallback(() => {
-    wallet
-      .enable()
-      .then(async (walletAPI) => {
-        const networkId = await walletAPI.getNetworkId()
+    import('@ada-anvil/weld')
+      .then(({ connect }) => connect(wallet.key))
+      .then(async (handler) => {
+        const networkId = await handler.getNetworkId()
         if (isMainnet(config) ? networkId !== 1 : networkId !== 0) {
           notify('error', 'Wrong network.')
           return
         }
-        return walletAPI
+        return handler
           .signTx(toHex(transaction), partialSign)
           .then(sign)
       })
@@ -429,31 +410,6 @@ const SubmitTxButton: FC<{
     <button onClick={clickHandle} className={className} disabled={isDisabled || isSubmitting}>
       {isSubmitting ? 'Submitting' : children}
     </button>
-  )
-}
-
-const WalletInfo: FC<{
-  className?: string
-  children: ReactNode
-  name: CIP30WalletName
-  src: string
-}> = ({ name, className, children, src }) => {
-  const [wallet, setWallet] = useState<CIP30Wallet | undefined>(undefined)
-
-  useEffect(() => {
-    setWallet(getCIP30Wallet(name))
-  }, [name])
-
-  return (
-    <li className={className}>
-      <div className='h-9'>
-        <Image src={src} width={36} height={36} alt={name} />
-      </div>
-      <div>
-        <div className='font-semibold'>{children}</div>
-        <div className='text-sm text-gray-700'>{wallet?.apiVersion ?? 'Not Installed'}</div>
-      </div>
-    </li>
   )
 }
 
@@ -1599,4 +1555,5 @@ const StakePoolInfo: FC<{
   )
 }
 
-export { CIP30SignTxButton, SubmitTxButton, CopyVkeysButton, WalletInfo, TransactionViewer, NewTransaction, StakePoolInfo, TransactionLoader }
+export { CIP30SignTxButton, CIP30WalletIcon, useCIP30Wallets, SubmitTxButton, CopyVkeysButton, TransactionViewer, NewTransaction, StakePoolInfo, TransactionLoader }
+export type { CIP30Wallet }

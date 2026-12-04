@@ -11,6 +11,7 @@
     "cypress:headless": "cypress run"
   },
   "dependencies": {
+    "@ada-anvil/weld": "0.5.1",
     "@dcspark/cardano-multiplatform-lib-browser": "^3.1.2",
     "@heroicons/react": "^2.0.13",
     "bip39": "^3.0.4",
