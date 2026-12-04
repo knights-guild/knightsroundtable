@@ -31,7 +31,7 @@ const Home: NextPage = () => {
           <p>Round Table is ADAO Community’s open-source wallet on Cardano blockchain. It aims at making multisig easy and intuitive for everyone. The project is designed and developed with decentralization in mind. All the libraries and tools were chosen in favor of decentralization. There is no server to keep your data. Your data is your own. It runs on your browser just like any other light wallets. You could also run it on your own PC easily.</p>
           <p>Round Table supports multisig wallets as well as personal wallets. Besides its personal wallets, any CIP-30 browser wallet can be used to sign multisig transactions.</p>
           <WalletTable />
-          <p>We have an active and welcoming community. If you have any issues or questions, feel free to reach out to us via <a className='text-sky-700' target='_blank' rel='noreferrer' href='https://github.com/ADAOcommunity/round-table'>Github</a> or <a className='text-sky-700' target='_blank' rel='noreferrer' href='https://discord.gg/BGuhdBXQFU'>Discord</a>.</p>
+          <p>We have an active and welcoming community. If you have any issues or questions, feel free to reach out to us via <a className='text-sky-700' target='_blank' rel='noreferrer' href='https://github.com/knights-guild/knightsroundtable'>Github</a> or <a className='text-sky-700' target='_blank' rel='noreferrer' href='https://discord.com/invite/knights-of-cornucopias'>Discord</a>.</p>
         </Panel>
       </div>
     </Layout>
