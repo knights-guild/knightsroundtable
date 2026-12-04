@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { MouseEventHandler, FC, ReactNode, ChangeEventHandler } from 'react'
 import { AssetAmount, ADAAmount, LabeledCurrencyInput, getADASymbol, ADAInput } from './currency'
-import { collectTransactionOutputs, decodeASCII, getAssetName, getBalanceByUTxOs, getPolicyId, OgmiosKupoContext, kupoQueryUtxosMulti, queryStakePools } from '../cardano/query-api'
+import { collectTransactionOutputs, decodeASCII, getAssetName, getBalanceByUTxOs, getPolicyId, OgmiosKupoContext, kupoQueryUtxosMulti, queryStakePools, submitTransaction } from '../cardano/query-api'
 import type { Value, RecipientRegistry, StakePool as OgmiosStakePool } from '../cardano/query-api'
 import { getResult, isAddressNetworkCorrect, newRecipient, toAddressString, toHex, toIter, useCardanoMultiplatformLib, verifySignature } from '../cardano/multiplatform-lib'
 import type { Cardano, Recipient } from '../cardano/multiplatform-lib'
@@ -376,13 +376,23 @@ const SubmitTxButton: FC<{
   transaction: Transaction
 }> = ({ className, children, transaction }) => {
   const [config, _] = useContext(ConfigContext)
+  const [{ ogmiosUrl }] = useContext(OgmiosKupoContext)
   const { notify } = useContext(NotificationContext)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isDisabled, setIsDisabled] = useState(false)
 
   const clickHandle: MouseEventHandler<HTMLButtonElement> = () => {
     setIsSubmitting(true)
-    const promises = config.submitAPI.map((URL) => submitTx(URL, transaction.to_bytes()))
+    // Our own Ogmios node is tried alongside the public submit APIs; the first
+    // one to accept the transaction wins. Sending the same signed transaction
+    // to several submitters is harmless (it can only be included once).
+    const promises: Promise<unknown>[] = config.submitAPI.map((URL) => submitTx(URL, transaction.to_bytes()))
+    if (ogmiosUrl) {
+      promises.unshift(submitTransaction(ogmiosUrl, toHex(transaction)).catch((error: unknown) => {
+        console.error(error)
+        throw { name: 'TxSubmissionError', message: 'Our node rejected the transaction. Check the log.' }
+      }))
+    }
     Promise
       .any(promises)
       .then(() => {
