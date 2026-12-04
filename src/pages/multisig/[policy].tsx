@@ -10,7 +10,7 @@ import type { FC } from 'react'
 import { ConfigContext, isMainnet } from '../../cardano/config'
 import { Hero, Layout, Panel, Modal } from '../../components/layout'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { OgmiosKupoContext, queryUtxos, queryProtocolParams, queryStakeAccountInfo } from '../../cardano/query-api'
+import { OgmiosKupoContext, kupoQueryUtxosMulti, queryProtocolParams, queryStakeAccountInfo } from '../../cardano/query-api'
 import type { UTxO, ProtocolParams, StakePool } from '../../cardano/query-api'
 import { ArrowDownTrayIcon, InformationCircleIcon } from '@heroicons/react/24/solid'
 import { EditMultisigWallet, RemoveWallet, Summary } from '../../components/wallet'
@@ -53,7 +53,7 @@ const Spend: FC<{
     if (!ogmiosUrl || !kupoUrl) return
     setLoading(true)
     Promise.all([
-      queryUtxos(ogmiosUrl, [address]),
+      kupoQueryUtxosMulti(kupoUrl, [address]),
       queryProtocolParams(ogmiosUrl),
       queryStakeAccountInfo(ogmiosUrl, rewardAddress),
     ]).then(([fetchedUtxos, params, stakeInfo]) => {

@@ -14,7 +14,7 @@ import { ConfigContext, isMainnet } from '../../cardano/config'
 import { ExclamationTriangleIcon } from '@heroicons/react/24/solid'
 import { NotificationContext } from '../../components/notification'
 import { DerivationPath, RemoveWallet, Summary } from '../../components/wallet'
-import { OgmiosKupoContext, queryUtxos, queryProtocolParams, queryStakeAccountInfo } from '../../cardano/query-api'
+import { OgmiosKupoContext, kupoQueryUtxosMulti, queryProtocolParams, queryStakeAccountInfo } from '../../cardano/query-api'
 import type { UTxO, ProtocolParams, StakePool } from '../../cardano/query-api'
 import { NewTransaction } from '../../components/transaction'
 import { SingleCertificateBuilder, SingleInputBuilder, SingleWithdrawalBuilder } from '@dcspark/cardano-multiplatform-lib-browser'
@@ -156,7 +156,7 @@ const Spend: FC<{
     if (!ogmiosUrl || !kupoUrl) return
     setLoading(true)
     Promise.all([
-      queryUtxos(ogmiosUrl, addresses),
+      kupoQueryUtxosMulti(kupoUrl, addresses),
       queryProtocolParams(ogmiosUrl),
       queryStakeAccountInfo(ogmiosUrl, rewardAddress),
     ]).then(([fetchedUtxos, params, stakeInfo]) => {

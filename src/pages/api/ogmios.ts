@@ -4,11 +4,12 @@ const OGMIOS_URL = process.env.OGMIOS_URL ?? 'http://localhost:1337'
 
 // Only the JSON-RPC methods the app calls (see src/cardano/query-api.ts).
 // Anything else is refused so the proxy (and its API key) can't be used for other calls.
+// 'queryLedgerState/utxo' is left out on purpose: by address it scans the whole
+// UTxO set (60s+ on mainnet) and blocks other Ogmios calls. UTxOs come from Kupo.
 const ALLOWED_METHODS = new Set([
   'queryLedgerState/protocolParameters',
   'queryLedgerState/rewardAccountSummaries',
   'queryLedgerState/stakePools',
-  'queryLedgerState/utxo',
   'submitTransaction',
 ])
 

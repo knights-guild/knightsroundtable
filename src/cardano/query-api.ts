@@ -85,23 +85,6 @@ export type StakeAccountInfo = {
 
 type RecipientRegistry = Map<string, Map<number, Recipient>>
 
-// ── Ogmios: query UTxOs at addresses ─────────────────────────────────────────
-
-function parseOgmiosValue(v: Record<string, unknown>): Value {
-  const assets: Assets = new Map()
-  const ada = v['ada'] as Record<string, unknown> | undefined
-  const lovelace = ada ? BigInt(ada['lovelace'] as string | number) : BigInt(0)
-
-  Object.entries(v).forEach(([policyId, tokens]) => {
-    if (policyId === 'ada') return
-    Object.entries(tokens as Record<string, unknown>).forEach(([assetName, qty]) => {
-      assets.set(policyId + assetName, BigInt(qty as string | number))
-    })
-  })
-
-  return { lovelace, assets }
-}
-
 // ── Ogmios: protocol parameters ───────────────────────────────────────────────
 
 export async function queryProtocolParams(ogmiosUrl: string): Promise<ProtocolParams> {
@@ -222,18 +205,6 @@ export async function kupoQueryUtxosMulti(kupoUrl: string, addresses: string[]):
   return results.flat()
 }
 
-export async function queryUtxos(ogmiosUrl: string, addresses: string[]): Promise<UTxO[]> {
-  const result = await ogmiosRpc(ogmiosUrl, 'queryLedgerState/utxo', {
-    addresses,
-  }) as Array<{ transaction: { id: string }; index: number; address: string; value: Record<string, unknown> }>
-
-  return result.map((utxo) => ({
-    txHash: utxo.transaction.id,
-    index: utxo.index,
-    address: utxo.address,
-    value: parseOgmiosValue(utxo.value),
-  }))
-}
 // ── Balance helpers ───────────────────────────────────────────────────────────
 
 export const getBalanceByUTxOs = (utxos: UTxO[]): Value =>
