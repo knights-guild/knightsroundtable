@@ -32,7 +32,7 @@ const NewMultisigWallet: FC = () => {
   )
 
   return (
-    <EditMultisigWallet cardano={cardano} params={params} />
+    <EditMultisigWallet cardano={cardano} params={params} allowBatch />
   )
 }
 
@@ -46,7 +46,7 @@ const NewRecoveryPhrase: FC<{
   const words: string[] = useMemo(() => {
     const phrase = generateMnemonic(strength)
     const words = phrase.trim().split(/\s+/g)
-    if (words.length !== length) throw new Error(`Invalid phrase: ${phrase}`)
+    if (words.length !== length) throw new Error(`Invalid phrase: expected ${length} words, got ${words.length}`)
     return words
   }, [])
 

@@ -20,6 +20,7 @@ import { StakePoolInfo } from './transaction'
 import { PartialLoading } from './status'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { AddressableContent } from './address'
+import { DownloadButton } from './user-data'
 
 const DerivationPath: FC<{
   keyHash?: Uint8Array
@@ -495,17 +496,136 @@ const EditPolicy: FC<{
   )
 }
 
+const MAX_BATCH_WALLETS = 100
+const MAX_PERMUTATION_TRIES = 100000
+
+// Number of signer orders available for a policy: k! for the top-level list, capped.
+function countOrders(policy: Policy): number {
+  if (typeof policy === 'string') return 1
+  if (policy.type === 'TimelockStart' || policy.type === 'TimelockExpiry') return 1
+  let total = 1
+  for (let i = 2; i <= policy.policies.length; i++) {
+    total *= i
+    if (total >= MAX_BATCH_WALLETS) return MAX_BATCH_WALLETS
+  }
+  return total
+}
+
+// Next lexicographic permutation of indices, in place. Returns false after the last one.
+function nextPermutation(indices: number[]): boolean {
+  let i = indices.length - 2
+  while (i >= 0 && indices[i] >= indices[i + 1]) i--
+  if (i < 0) return false
+  let j = indices.length - 1
+  while (indices[j] <= indices[i]) j--
+  [indices[i], indices[j]] = [indices[j], indices[i]]
+  for (let l = i + 1, r = indices.length - 1; l < r; l++, r--) {
+    [indices[l], indices[r]] = [indices[r], indices[l]]
+  }
+  return true
+}
+
+type BatchWallet = { name: string, address: string, policy: Policy }
+
+// Builds up to `count` wallets with the same rule and signers, each with the
+// top-level signers in a different order (so each gets its own script address).
+// The first wallet always keeps the order the signers were entered in.
+function buildBatchWallets(cardano: Cardano, policy: Policy, baseName: string, count: number, mainnet: boolean): BatchWallet[] {
+  if (typeof policy === 'string' || policy.type === 'TimelockStart' || policy.type === 'TimelockExpiry') {
+    return [{ name: baseName, address: cardano.getPolicyAddress(policy, mainnet).to_bech32(), policy }]
+  }
+  const indices = policy.policies.map((_, i) => i)
+  const seen = new Set<string>()
+  const result: BatchWallet[] = []
+  let tries = 0
+  do {
+    const ordered: Policy = { ...policy, policies: indices.map((i) => policy.policies[i]) }
+    const address = cardano.getPolicyAddress(ordered, mainnet).to_bech32()
+    if (!seen.has(address)) {
+      seen.add(address)
+      result.push({ name: `${baseName} ${result.length + 1}`, address, policy: ordered })
+    }
+    tries++
+  } while (result.length < count && tries < MAX_PERMUTATION_TRIES && nextPermutation(indices))
+  return result
+}
+
+function describePolicy(policy: Policy): unknown {
+  if (typeof policy === 'string') return { signer: policy }
+  switch (policy.type) {
+    case 'TimelockStart': return { validFromSlot: policy.slot }
+    case 'TimelockExpiry': return { validUntilSlot: policy.slot }
+    case 'All': return { rule: 'All', items: policy.policies.map(describePolicy) }
+    case 'Any': return { rule: 'Any', items: policy.policies.map(describePolicy) }
+    case 'NofK': return { rule: `At least ${policy.number} of ${policy.policies.length}`, required: policy.number, items: policy.policies.map(describePolicy) }
+  }
+}
+
+const BatchResult: FC<{
+  wallets: BatchWallet[]
+  requested: number
+  network: string
+  description: string
+}> = ({ wallets, requested, network, description }) => {
+  const { notify } = useContext(NotificationContext)
+  const json = useMemo(() => JSON.stringify({
+    network,
+    createdAt: new Date().toISOString(),
+    note: 'Each wallet is rebuilt by entering the same rule and the signers in exactly the order listed in "summary". "policy" is the exact config this app uses.',
+    wallets: wallets.map(({ name, address, policy }) => ({ name, description, address, summary: describePolicy(policy), policy }))
+  }, null, 2), [wallets, network, description])
+  const blobParts = useMemo(() => [json], [json])
+  const options = useMemo(() => ({ type: 'application/json' }), [])
+  const copy = useCallback((text: string) => {
+    navigator.clipboard.writeText(text)
+      .then(() => notify('success', 'Copied'))
+      .catch(() => notify('error', 'Failed to copy'))
+  }, [notify])
+
+  return (
+    <Panel>
+      <div className='p-4 space-y-2'>
+        <h2 className='text-lg font-semibold'>Created {wallets.length} wallets</h2>
+        {wallets.length < requested && <p className='text-red-500'>Only {wallets.length} different signer orders exist for this setup, so {wallets.length} of {requested} wallets were made.</p>}
+        <ul className='border rounded divide-y text-sm'>
+          {wallets.map((wallet) => <li key={wallet.address} className='p-2 space-y-1'>
+            <div className='flex justify-between items-center'>
+              <a className='font-semibold text-sky-700' href={getMultisigWalletPath(wallet.policy)}>{wallet.name}</a>
+              <button className='px-2 py-1 border rounded text-sky-700' onClick={() => copy(JSON.stringify(wallet.policy))}>Copy config</button>
+            </div>
+            <div className='break-all font-mono'>{wallet.address}</div>
+          </li>)}
+        </ul>
+      </div>
+      <footer className='flex justify-end p-4 bg-gray-100'>
+        <DownloadButton
+          className='px-4 py-2 bg-sky-700 text-white rounded'
+          download='multisig-wallets.json'
+          blobParts={blobParts}
+          options={options}>
+          Download all configs (JSON)
+        </DownloadButton>
+      </footer>
+    </Panel>
+  )
+}
+
 const EditMultisigWallet: FC<{
   cardano: Cardano
   params: MultisigWalletParams
-}> = ({ cardano, params }) => {
+  allowBatch?: boolean
+}> = ({ cardano, params, allowBatch }) => {
   const router = useRouter()
   const { notify } = useContext(NotificationContext)
   const [config, _] = useContext(ConfigContext)
   const [name, setName] = useState(params.name)
   const [description, setDescription] = useState(params.description)
   const [policy, setPolicy] = useState(params.policy)
-  const canSave = name.length > 0
+  const [walletCount, setWalletCount] = useState(1)
+  const [batch, setBatch] = useState<{ wallets: BatchWallet[], requested: number } | undefined>()
+  const maxCount = useMemo(() => countOrders(policy), [policy])
+  const count = Math.min(walletCount, maxCount)
+  const canSave = name.trim().length > 0
 
   useEffect(() => {
     setName(params.name)
@@ -514,12 +634,32 @@ const EditMultisigWallet: FC<{
   }, [params])
 
   const save = () => {
+    if (allowBatch && count > 1) {
+      let wallets: BatchWallet[]
+      try {
+        wallets = buildBatchWallets(cardano, policy, name.trim(), count, isMainnet(config))
+      } catch (error) {
+        notify('error', 'Failed to build wallets. Check the signer addresses.')
+        console.error(error)
+        return
+      }
+      const updatedAt = new Date()
+      db.multisigWallets
+        .bulkPut(wallets.map(({ name, address, policy }) => ({ name, description, policy, id: address, updatedAt })))
+        .then(() => setBatch({ wallets, requested: count }))
+        .catch(() => notify('error', 'Failed to save'))
+      return
+    }
     const id = cardano.getPolicyAddress(policy, isMainnet(config)).to_bech32()
     db.multisigWallets
       .put({ name, description, policy, id, updatedAt: new Date() }, id)
       .then(() => router.push(getMultisigWalletPath(policy)))
       .catch(() => notify('error', 'Failed to save'))
   }
+
+  if (batch) return (
+    <BatchResult wallets={batch.wallets} requested={batch.requested} network={config.network} description={description} />
+  )
 
   return (
     <Panel>
@@ -552,13 +692,32 @@ const EditMultisigWallet: FC<{
             policy={policy}
             setPolicy={setPolicy} />
         </div>
+        {allowBatch && <label className='block space-y-1'>
+          <div>Wallet count</div>
+          <input
+            type='number'
+            min={1}
+            max={maxCount}
+            step={1}
+            value={walletCount}
+            onChange={(e) => {
+              const value = Math.floor(Number(e.target.value))
+              setWalletCount(Number.isFinite(value) ? Math.max(1, Math.min(MAX_BATCH_WALLETS, value)) : 1)
+            }}
+            className='p-2 block border w-32 rounded ring-sky-500 focus:ring-1' />
+          <div className='text-sm text-gray-500'>
+            {maxCount > 1
+              ? `Makes this many wallets with the same rule and signers, each with the signers in a different order (so each has its own address). Up to ${maxCount} for this setup.`
+              : 'Add at least 2 signers to make more than one wallet.'}
+          </div>
+        </label>}
       </div>
       <footer className='flex justify-end p-4 bg-gray-100'>
         <button
           className='px-4 py-2 bg-sky-700 text-white rounded disabled:border disabled:text-gray-400 disabled:bg-gray-100'
           disabled={!canSave}
           onClick={save}>
-          Save
+          {allowBatch && count > 1 ? `Create ${count} wallets` : 'Save'}
         </button>
       </footer>
     </Panel>
